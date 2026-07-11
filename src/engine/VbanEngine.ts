@@ -1,13 +1,3 @@
-/**
- * Ties the native VBAN receive/send modules into two independent flows the UI
- * can drive:
- *   RX: NativeVbanReceiver  (hear a stream from the PC)
- *   TX: NativeVbanSender    (send the phone mic or system audio to the PC)
- *
- * Both run entirely in native code; the UI reads a plain snapshot via getState()
- * (poll it on a timer for live meters) and drives start/stop.
- */
-
 import {
   NativeVbanReceiver,
   NativeVbanSender,
@@ -24,7 +14,6 @@ export type { SendSource };
 
 export interface RxConfig {
   port: number;
-  /** Optional: only play a specific stream name. */
   streamNameFilter?: string;
 }
 
@@ -35,7 +24,6 @@ export interface TxConfig {
   sampleRate: number;
   channels: number;
   dataType?: VbanDataType;
-  /** Capture the microphone or the device's own playback audio. */
   source: SendSource;
 }
 
@@ -69,6 +57,11 @@ export class VbanEngine {
   private nativeTx: NativeVbanSender | null = null;
   private nativeStreams = new Map<string, DiscoveredStream>();
 
+  // Last-used configs, kept so we can transparently re-establish the stream
+  // after a network switch without the caller having to remember them.
+  private lastRxConfig: RxConfig | null = null;
+  private lastTxConfig: TxConfig | null = null;
+
   private state: VbanState = {
     receiving: false,
     sending: false,
@@ -91,6 +84,7 @@ export class VbanEngine {
   // --- Receive ---------------------------------------------------------------
 
   startReceive(config: RxConfig): void {
+    this.lastRxConfig = config;
     if (this.nativeRx) return;
     if (!isNativeReceiverAvailable()) {
       this.state.lastError = 'RX: native receiver not available in this build';
@@ -135,6 +129,12 @@ export class VbanEngine {
   }
 
   stopReceive(): void {
+    this.lastRxConfig = null;
+    this.stopReceiveInternal();
+  }
+
+  /** Tear down the native receiver without forgetting the config (for reconnect). */
+  private stopReceiveInternal(): void {
     void this.nativeRx?.stop();
     this.nativeRx = null;
     this.nativeStreams.clear();
@@ -150,6 +150,7 @@ export class VbanEngine {
   // --- Send ------------------------------------------------------------------
 
   async startSend(config: TxConfig): Promise<void> {
+    this.lastTxConfig = config;
     if (this.nativeTx) return;
     if (!isNativeSenderAvailable()) {
       this.state.lastError = 'TX: native sender not available in this build';
@@ -187,10 +188,47 @@ export class VbanEngine {
   }
 
   async stopSend(): Promise<void> {
+    this.lastTxConfig = null;
+    await this.stopSendInternal();
+  }
+
+  /** Tear down the native sender without forgetting the config (for reconnect). */
+  private async stopSendInternal(): Promise<void> {
     await this.nativeTx?.stop();
     this.nativeTx = null;
     this.state.sending = false;
     this.state.txLevel = 0;
+  }
+
+  // --- Reconnect -------------------------------------------------------------
+
+  /** Whether anything is currently meant to be running. */
+  get isActive(): boolean {
+    return this.lastRxConfig !== null || this.lastTxConfig !== null;
+  }
+
+  /**
+   * Re-establish whatever was running against the current network. Called after
+   * a connectivity change (e.g. Wi-Fi switch) so the native sockets rebind to
+   * the new interface. Restarts only the paths that were active.
+   */
+  async reconnect(): Promise<void> {
+    const rx = this.lastRxConfig;
+    const tx = this.lastTxConfig;
+
+    if (rx) {
+      this.stopReceiveInternal();
+      this.startReceive(rx);
+    }
+
+    if (tx) {
+      await this.stopSendInternal();
+      try {
+        await this.startSend(tx);
+      } catch {
+        // error already surfaced via state.lastError
+      }
+    }
   }
 
   async dispose(): Promise<void> {

@@ -2,7 +2,7 @@ export default {
   expo: {
     name: 'VBAN',
     slug: 'VBAN',
-    version: '1.0.0',
+    version: '1.0.1',
     orientation: 'portrait',
     icon: './assets/images/icon.png',
     scheme: 'vban',
@@ -23,10 +23,11 @@ export default {
       permissions: [
         'android.permission.FOREGROUND_SERVICE',
         'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+        'android.permission.FOREGROUND_SERVICE_MICROPHONE',
         'android.permission.RECORD_AUDIO',
       ],
       package: 'com.parastud.vban',
-      versionCode: 1,
+      versionCode: 2,
     },
     web: {
       output: 'static',

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -15,55 +16,104 @@ import { isDeviceCaptureSupported, VBAN_DEFAULT_PORT } from '@parastud/react-nat
 
 import { LevelMeter } from '../components/LevelMeter';
 import { useVbanEngine } from '../hooks/useVbanEngine';
+import { useSettings } from '../hooks/useSettings';
 import type { SendSource } from '../engine/VbanEngine';
 
 const SAMPLE_RATES = [44100, 48000, 96000];
 
 export default function Index() {
-  const { state, startReceive, stopReceive, startSend, stopSend } = useVbanEngine();
+  const {
+    state,
+    networkEpoch,
+    startReceive,
+    stopReceive,
+    startSend,
+    stopSend,
+    setAutoReconnect,
+  } = useVbanEngine();
+
+  const { settings, loaded, patch } = useSettings();
+  const {
+    rxPort,
+    txHost,
+    txPort,
+    streamName,
+    sampleRate,
+    channels,
+    source,
+    autoReconnect,
+  } = settings;
 
   // This device's own LAN IP (what to point Voicemeeter at when receiving).
+  // Re-fetched whenever the network changes so it stays accurate after a switch.
   const [myIp, setMyIp] = useState<string | null>(null);
   useEffect(() => {
     Network.getIpAddressAsync()
       .then(setMyIp)
       .catch(() => setMyIp(null));
-  }, []);
+  }, [networkEpoch]);
 
-  // Receive config
-  const [rxPort, setRxPort] = useState(String(VBAN_DEFAULT_PORT));
-
-  // Send config
-  const [txHost, setTxHost] = useState('192.168.1.100');
-  const [txPort, setTxPort] = useState(String(VBAN_DEFAULT_PORT));
-  const [streamName, setStreamName] = useState('Stream1');
-  const [sampleRate, setSampleRate] = useState(48000);
-  const [channels, setChannels] = useState(2);
-  const [source, setSource] = useState<SendSource>('mic');
   const [sendBusy, setSendBusy] = useState(false);
 
   const deviceAudioSupported = isDeviceCaptureSupported();
 
+  // Keep the engine's auto-reconnect gate in sync with the saved preference.
+  useEffect(() => {
+    setAutoReconnect(autoReconnect);
+  }, [autoReconnect, setAutoReconnect]);
+
+  const doStartReceive = () =>
+    startReceive({ port: parseInt(rxPort, 10) || VBAN_DEFAULT_PORT });
+
+  const doStartSend = () =>
+    startSend({
+      host: txHost.trim(),
+      port: parseInt(txPort, 10) || VBAN_DEFAULT_PORT,
+      streamName: streamName.slice(0, 16),
+      sampleRate,
+      channels,
+      source,
+    });
+
+  // Auto-resume on launch: restore whatever was running when the app was last
+  // closed. Receiving resumes freely (inbound only). Sending resumes only for
+  // the mic source — device-audio capture needs an intrusive per-launch
+  // screen-capture consent that must not fire unattended.
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || resumedRef.current) return;
+    resumedRef.current = true;
+    if (settings.rxWasOn) doStartReceive();
+    if (settings.txWasOn && settings.source === 'mic') {
+      setSendBusy(true);
+      doStartSend()
+        .catch(() => {})
+        .finally(() => setSendBusy(false));
+    }
+    // Run once after settings load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
+
   const toggleReceive = () => {
-    if (state.receiving) stopReceive();
-    else startReceive({ port: parseInt(rxPort, 10) || VBAN_DEFAULT_PORT });
+    if (state.receiving) {
+      stopReceive();
+      patch({ rxWasOn: false });
+    } else {
+      doStartReceive();
+      patch({ rxWasOn: true });
+    }
   };
 
   const toggleSend = async () => {
     if (state.sending) {
       await stopSend();
+      patch({ txWasOn: false });
       return;
     }
     setSendBusy(true);
     try {
-      await startSend({
-        host: txHost.trim(),
-        port: parseInt(txPort, 10) || VBAN_DEFAULT_PORT,
-        streamName: streamName.slice(0, 16),
-        sampleRate,
-        channels,
-        source,
-      });
+      await doStartSend();
+      patch({ txWasOn: true });
     } catch {
       // error surfaced via state.lastError
     } finally {
@@ -77,6 +127,21 @@ export default function Index() {
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.title}>VBAN</Text>
         <Text style={styles.subtitle}>Audio over IP · UDP · no server</Text>
+
+        <View style={styles.toggleRow}>
+          <View style={styles.flex1}>
+            <Text style={styles.toggleLabel}>Auto-reconnect</Text>
+            <Text style={styles.toggleHint}>
+              Re-establish streams automatically when the network changes.
+            </Text>
+          </View>
+          <Switch
+            value={autoReconnect}
+            onValueChange={(v) => patch({ autoReconnect: v })}
+            trackColor={{ false: '#3a3a3c', true: '#0a84ff' }}
+            thumbColor="#fff"
+          />
+        </View>
 
         {state.lastError ? (
           <View style={styles.errorBanner}>
@@ -105,7 +170,7 @@ export default function Index() {
             <TextInput
               style={styles.input}
               value={rxPort}
-              onChangeText={setRxPort}
+              onChangeText={(v) => patch({ rxPort: v })}
               keyboardType="number-pad"
               editable={!state.receiving}
               placeholderTextColor="#6e6e73"
@@ -175,7 +240,7 @@ export default function Index() {
                   <Pressable
                     key={opt.key}
                     disabled={disabled}
-                    onPress={() => setSource(opt.key)}
+                    onPress={() => patch({ source: opt.key })}
                     style={[
                       styles.segItem,
                       source === opt.key && styles.segItemOn,
@@ -202,7 +267,7 @@ export default function Index() {
             <TextInput
               style={styles.input}
               value={txHost}
-              onChangeText={setTxHost}
+              onChangeText={(v) => patch({ txHost: v })}
               keyboardType="numbers-and-punctuation"
               autoCapitalize="none"
               editable={!state.sending}
@@ -216,7 +281,7 @@ export default function Index() {
               <TextInput
                 style={styles.input}
                 value={txPort}
-                onChangeText={setTxPort}
+                onChangeText={(v) => patch({ txPort: v })}
                 keyboardType="number-pad"
                 editable={!state.sending}
                 placeholderTextColor="#6e6e73"
@@ -227,7 +292,7 @@ export default function Index() {
               <TextInput
                 style={styles.input}
                 value={streamName}
-                onChangeText={setStreamName}
+                onChangeText={(v) => patch({ streamName: v })}
                 maxLength={16}
                 autoCapitalize="none"
                 editable={!state.sending}
@@ -242,7 +307,7 @@ export default function Index() {
                 <Pressable
                   key={sr}
                   disabled={state.sending}
-                  onPress={() => setSampleRate(sr)}
+                  onPress={() => patch({ sampleRate: sr })}
                   style={[styles.segItem, sampleRate === sr && styles.segItemOn]}
                 >
                   <Text style={[styles.segText, sampleRate === sr && styles.segTextOn]}>
@@ -259,7 +324,7 @@ export default function Index() {
                 <Pressable
                   key={ch}
                   disabled={state.sending}
-                  onPress={() => setChannels(ch)}
+                  onPress={() => patch({ channels: ch })}
                   style={[styles.segItem, channels === ch && styles.segItemOn]}
                 >
                   <Text style={[styles.segText, channels === ch && styles.segTextOn]}>
@@ -327,6 +392,19 @@ const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 48 },
   title: { color: '#fff', fontSize: 34, fontWeight: '800', letterSpacing: 2 },
   subtitle: { color: '#8e8e93', fontSize: 13, marginBottom: 16 },
+
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1c1c1e',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 16,
+    gap: 12,
+  },
+  toggleLabel: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  toggleHint: { color: '#8e8e93', fontSize: 11, marginTop: 2 },
 
   errorBanner: {
     backgroundColor: '#3a1512',
