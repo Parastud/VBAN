@@ -27,7 +27,7 @@ export default {
         'android.permission.RECORD_AUDIO',
       ],
       package: 'com.parastud.vban',
-      versionCode: 2,
+      versionCode: 3,
     },
     web: {
       output: 'static',
