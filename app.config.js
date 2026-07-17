@@ -2,7 +2,7 @@ export default {
   expo: {
     name: 'VBAN',
     slug: 'VBAN',
-    version: '1.0.1',
+    version: '1.0.2',
     orientation: 'portrait',
     icon: './assets/images/icon.png',
     scheme: 'vban',
@@ -32,7 +32,7 @@ export default {
     web: {
       output: 'static',
     },
-    plugins: ['expo-router', 'expo-splash-screen', './plugins/withVbanSigning'],
+    plugins: ['expo-router', 'expo-splash-screen', './plugins/withVbanSigning', './plugins/withAppLinks',],
     experiments: {
       typedRoutes: true,
       reactCompiler: true,
